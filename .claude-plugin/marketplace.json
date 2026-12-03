@@ -1,0 +1,15 @@
+{
+  "name": "gliora",
+  "description": "The Gliora Claude Code client.",
+  "owner": {
+    "name": "PithyJS",
+    "url": "https://github.com/PithyJS"
+  },
+  "plugins": [
+    {
+      "name": "gliora",
+      "source": "./plugins/gliora",
+      "description": "Gliora knowledge-base client and MCP server."
+    }
+  ]
+}

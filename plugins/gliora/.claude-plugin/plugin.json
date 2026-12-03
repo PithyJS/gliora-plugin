@@ -1,0 +1,15 @@
+{
+  "name": "gliora",
+  "description": "Gliora knowledge-base client: prompt-time retrieval, session briefs, distillation and the write outbox, plus the Gliora MCP server.",
+  "author": {
+    "name": "PithyJS",
+    "url": "https://github.com/PithyJS"
+  },
+  "repository": "https://github.com/PithyJS/gliora-plugin",
+  "keywords": [
+    "knowledge-base",
+    "memory",
+    "mcp"
+  ],
+  "license": "MIT"
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "gliora": {
+      "type": "http",
+      "url": "${GLIORA_SERVER:-https://gliora-kb.fly.dev}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GLIORA_API_KEY}"
+      }
+    }
+  }
+}
