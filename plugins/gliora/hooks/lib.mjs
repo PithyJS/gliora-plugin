@@ -2466,6 +2466,15 @@ function withStoreRecordLock(correlationId, fn, { waitMs = STORE_LOCK_WAIT_MS, q
     releaseLock(lockDir, owner.nonce);
   }
 }
+function tryTakeDirLock(lockDir) {
+  const owner = { pid: process.pid, host: hostname(), nonce: randomBytes(12).toString("hex"), at: (/* @__PURE__ */ new Date()).toISOString() };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (tryCreateLock(lockDir, owner)) return () => releaseLock(lockDir, owner.nonce);
+    const holder = readLockOwner(lockDir);
+    if (!(holder && lockHolderIsDead(holder) && breakDeadLock(lockDir, holder.nonce))) return null;
+  }
+  return null;
+}
 const heldStoreRecordLocks = /* @__PURE__ */ new Set();
 function retireStoreWalRecordAsInvalid(correlationId, { toolUseId, aliasConflict = false } = {}) {
   const result = withStoreRecordLock(correlationId, () => retireStoreWalRecordAsInvalidUnlocked(correlationId, toolUseId, aliasConflict));
@@ -3009,6 +3018,7 @@ export {
   sweepDistillQueue,
   sweepWriteOutbox,
   tenantFingerprint,
+  tryTakeDirLock,
   warmStateFile,
   windowsSystemTool,
   wrapBrief,
