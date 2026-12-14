@@ -39,12 +39,13 @@ if (!replayTargetMatchesRecord(record)) {
   process.exit(0);
 }
 const alias = record.kind === "store" && record.payload ? hookSanitizeAlias(record.payload.alias) : "";
-const storeScope = record.kind === "store" ? hookStoreScope(record.payload) : null;
+let storeScope = record.kind === "store" ? hookStoreScope(record.payload) : null;
 let observedHolder;
 let observedRevision;
 let observedUpdatedAt;
 if (alias) {
-  const probe = await probeAliasHolder(alias, recordIntentAt(record), storeScope, { receipt: readAliasReceipt(storeScope, alias) });
+  const probe = await probeAliasHolder(alias, recordIntentAt(record), storeScope, { payload: record.payload, receiptFor: (scope) => readAliasReceipt(scope, alias) });
+  storeScope = probe.storeScope;
   const check = probe.verdict;
   observedHolder = probe.holderId;
   observedRevision = probe.holderRevision;
@@ -115,7 +116,8 @@ if (res.ok) {
     process.exit(0);
   }
   if (alias && !skipped && res.body && res.body.atom && typeof res.body.atom.id === "string") {
-    writeAliasReceipt(storeScope, alias, { atomId: res.body.atom.id, intentAt: recordIntentAt(record), revision: typeof res.body.atom.revision === "string" ? res.body.atom.revision : void 0, updatedAt: typeof res.body.atom.updated_at === "string" ? res.body.atom.updated_at : void 0 });
+    const landed = typeof res.body.atom.scope_id === "string" ? res.body.atom.scope_id : storeScope;
+    writeAliasReceipt(landed, alias, { atomId: res.body.atom.id, intentAt: recordIntentAt(record), revision: typeof res.body.atom.revision === "string" ? res.body.atom.revision : void 0, updatedAt: typeof res.body.atom.updated_at === "string" ? res.body.atom.updated_at : void 0 });
   }
   try {
     rmSync(recordPath, { force: true });

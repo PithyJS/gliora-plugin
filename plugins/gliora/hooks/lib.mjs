@@ -1474,7 +1474,53 @@ const CLOCK_SKEW_MARGIN_MS = 5 * 60 * 1e3;
 function hookStoreScope(payload) {
   const raw = payload && typeof payload.scope === "string" ? payload.scope : null;
   if (raw == null) return "global";
-  return stripWorktreeSuffix(raw) || "global";
+  return hookCanonicalScope(raw) || "global";
+}
+function hookCanonicalScope(raw) {
+  const s = stripWorktreeSuffix(raw);
+  if (s === "" || s === "global" || s.includes(":")) return s;
+  const prefixed = `project:${s}`;
+  return stripWorktreeSuffix(prefixed) === prefixed ? prefixed : s;
+}
+function storeScopeInvalid(payload) {
+  const raw = payload ? payload.scope : void 0;
+  if (raw === void 0) return false;
+  if (typeof raw !== "string" || SCOPE_CONTROL_CHARS_RE.test(raw)) return true;
+  return hookCanonicalScope(raw).length > MAX_SCOPE_LENGTH;
+}
+function storeScopeParam(payload) {
+  const raw = payload ? payload.scope : void 0;
+  return raw === void 0 ? "" : hookCanonicalScope(raw);
+}
+const STORE_CONFIDENCES = ["verified", "likely", "speculative", "outdated"];
+const STORE_SOURCE_TYPES = ["conversation", "observation", "import", "manual", "federation"];
+const STORE_REL_TYPES = ["depends-on", "extends", "supersedes", "contradicts", "implements", "example-of", "caused-by", "validates", "relates-to"];
+const LABEL_FORGING_RE = /[\p{Cc}\p{Zl}\p{Zp}‪-‮⁦-⁩‎‏؜]/u;
+const LONE_SURROGATE_RE = /\p{Cs}/gu;
+const RUNNER_PRECONDITIONS = ["expected_alias_holder", "expected_alias_revision", "expected_alias_updated_at"];
+function storePayloadInvalid(p) {
+  if (!p || typeof p !== "object" || Array.isArray(p)) return true;
+  const optional = (v, type) => v !== void 0 && typeof v !== type;
+  if (typeof p.content !== "string" || !p.content.trim()) return true;
+  if (["summary", "index_line", "alias", "source_ref"].some((f) => optional(p[f], "string"))) return true;
+  if (["deduplicate", "auto_relate", "keep_existing_alias"].some((f) => optional(p[f], "boolean"))) return true;
+  if (p.confidence !== void 0 && !STORE_CONFIDENCES.includes(p.confidence)) return true;
+  if (p.source_type !== void 0 && !STORE_SOURCE_TYPES.includes(p.source_type)) return true;
+  if (p.tags !== void 0) {
+    if (!Array.isArray(p.tags) || p.tags.length > 1e3) return true;
+    if (p.tags.some((t) => typeof t !== "string" || LABEL_FORGING_RE.test(t) || t.length > 100)) return true;
+  }
+  if (p.relationships !== void 0) {
+    if (!Array.isArray(p.relationships) || p.relationships.length > 100) return true;
+    const badRel = (r) => !r || typeof r !== "object" || typeof r.target !== "string" || !STORE_REL_TYPES.includes(r.type) || r.weight !== void 0 && (typeof r.weight !== "number" || !(r.weight >= 0 && r.weight <= 1));
+    if (p.relationships.some(badRel)) return true;
+  }
+  if (p.alias !== void 0 && (LABEL_FORGING_RE.test(p.alias) || hookSanitizeAlias(p.alias).length > 200)) return true;
+  if (p.index_line !== void 0 && (LABEL_FORGING_RE.test(p.index_line) || p.index_line.length > 500)) return true;
+  return storeScopeInvalid(p);
+}
+function wellFormed(s) {
+  return s.replace(LONE_SURROGATE_RE, "�");
 }
 function stripWorktreeSuffix(raw) {
   const stripped = raw.replace(/-worktree-.*$/, "").replace(/-worktree$/, "");
@@ -1487,29 +1533,36 @@ function hookSanitizeAlias(alias) {
 async function aliasHolderIsNewerThan(alias, sinceIso, scope = null) {
   return (await probeAliasHolder(alias, sinceIso, scope)).verdict;
 }
-async function probeAliasHolder(alias, sinceIso, scope = null, { receipt = null } = {}) {
+async function probeAliasHolder(alias, sinceIso, scope = null, { receipt = null, payload, receiptFor } = {}) {
   let holderId;
   let holderRevision;
   let holderUpdatedAt;
-  const verdict = await probeAliasHolderVerdict(alias, sinceIso, scope, receipt, (id, revision, updatedAt) => {
+  const ctx = { scope, receipt, payload, receiptFor };
+  const verdict = await probeAliasHolderVerdict(alias, sinceIso, ctx, (id, revision, updatedAt) => {
     holderId = id;
     holderRevision = revision;
     holderUpdatedAt = updatedAt;
   });
-  return { verdict, holderId, holderRevision, holderUpdatedAt };
+  return { verdict, holderId, holderRevision, holderUpdatedAt, storeScope: ctx.scope };
 }
-async function probeAliasHolderVerdict(alias, sinceIso, scope, receipt, reportHolder) {
+async function probeAliasHolderVerdict(alias, sinceIso, ctx, reportHolder) {
   const wanted = hookSanitizeAlias(alias);
   if (!wanted) return "unknown";
   const since = Date.parse(sinceIso);
   if (!Number.isFinite(since)) return "unknown";
-  const res = await callApiDetailed("GET", `/api/atoms/browse?limit=1&alias=${encodeURIComponent(wanted)}`, null, { timeout: 1e4, retries: 1 });
+  if (ctx.payload !== void 0 && storeScopeInvalid(ctx.payload)) return "probe_rejected";
+  const storeScope = ctx.payload === void 0 ? null : storeScopeParam(ctx.payload);
+  const res = await callApiDetailed("GET", `/api/atoms/browse?limit=1&alias=${encodeURIComponent(wanted)}` + (storeScope === null ? "" : `&store_scope=${encodeURIComponent(wellFormed(storeScope))}`), null, { timeout: 1e4, retries: 1 });
   if (!res.ok) {
     return classifyOutboxFailure(res.status) === "terminal" ? "probe_rejected" : "unreachable";
   }
   if (!res.body || !Array.isArray(res.body.atoms)) return "stale_contract";
+  if (storeScope !== null && typeof res.body.store_scope === "string") ctx.scope = res.body.store_scope;
+  const scope = ctx.scope;
+  const receipt = ctx.receiptFor ? ctx.receiptFor(scope) : ctx.receipt;
   const holder = res.body.atoms.find((a) => a && a.alias === wanted);
-  if (holder && scope && typeof holder.scope_id === "string" && holder.scope_id !== scope) {
+  const holderScopes = Array.isArray(holder?.scope_ids) ? holder.scope_ids : [holder?.scope_id];
+  if (holder && scope && typeof holder.scope_id === "string" && !holderScopes.includes(scope)) {
     return "other_scope";
   }
   if (!holder) {
@@ -1675,8 +1728,10 @@ const SAME_ALIAS_KEY_MAX = 512;
 function sameAliasKey(record) {
   if (!record || record.kind !== "store" || !record.payload) return null;
   const alias = hookSanitizeAlias(record.payload.alias);
-  if (!alias) return null;
-  const key = `${hookStoreScope(record.payload)}\0${alias}`;
+  if (!alias || storePayloadInvalid(record.payload)) return null;
+  if (RUNNER_PRECONDITIONS.some((f) => record.payload[f] !== void 0)) return null;
+  const scope = storeScopeParam(record.payload) === "" ? "default" : wellFormed(hookStoreScope(record.payload));
+  const key = `${scope}\0${alias}`;
   return Buffer.byteLength(JSON.stringify(key)) <= SAME_ALIAS_KEY_MAX ? key : `sha256:${createHash("sha256").update(key).digest("hex")}`;
 }
 const OUTBOX_CLAIM_DIGEST_FILE = ".claim-digests";
@@ -1699,7 +1754,7 @@ function configuredReplayOrigin() {
     return null;
   }
 }
-const CLAIM_DIGEST_CACHE_VERSION = 4;
+const CLAIM_DIGEST_CACHE_VERSION = 5;
 function claimPlanFacts(rec) {
   if (!rec || typeof rec !== "object" || Array.isArray(rec)) return null;
   try {
@@ -2599,6 +2654,7 @@ function writeOutboxRequestFor(record) {
   const payload = record.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const body = record.kind === "store" ? { ...payload, deduplicate: true } : { ...payload };
+  if (record.kind === "store" && typeof body.scope === "string") body.scope = wellFormed(body.scope);
   return { method: "POST", path, body };
 }
 function classifyOutboxFailure(status) {
@@ -3010,6 +3066,7 @@ export {
   spawnDistill,
   spawnHeadlessDistill,
   storeDenied,
+  storePayloadInvalid,
   storeRejectedAsInvalid,
   storeRejectedForAliasConflict,
   storeSucceeded,
